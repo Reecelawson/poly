@@ -27,7 +27,6 @@ import requests
 # -----------------------------
 GAMMA_BASE = "https://gamma-api.polymarket.com"
 DATA_BASE = "https://data-api.polymarket.com"
-thegraph_api_key = "4c2cafbaa92b4186bc8d1439c269abfd"
 
 # NBA discovery params
 NBA_SERIES_ID = 10345
@@ -211,7 +210,7 @@ def fetch_closed_nba_game_events(
             break
 
         out.extend(batch)
-        offset += limit
+        offset += len(batch)   # not limit
 
         if verbose and page_idx % 10 == 0:
             print(f"[events] fetched={len(out)} last_batch={len(batch)}")
@@ -335,35 +334,55 @@ def _pick_moneyline_market(ev: dict) -> dict:
 # -----------------------------
 # Data API: trades
 # -----------------------------
+import requests
+
 def fetch_all_trades_for_condition(
     session: requests.Session,
     condition_id: str,
-    limit: int = 10000,
+    limit: int = 1000,        # page size
     taker_only: bool = False,
     max_pages: int = 5000,
 ) -> List[dict]:
-    """All trades for a conditionId via Data API offset/limit paging."""
     trades: List[dict] = []
     offset = 0
 
-    for _ in range(max_pages):
+    # Safety: the docs cap offset at 10000
+    limit = int(limit)
+    if limit <= 0:
+        return trades
+
+    while offset <= 10000 and len(trades) < (max_pages * limit):
         params = {
             "market": condition_id,
-            "limit": int(limit),
-            "offset": int(offset),
+            "limit": limit,
+            "offset": offset,
             "takerOnly": "true" if taker_only else "false",
         }
-        batch = _get_json(session, f"{DATA_BASE}/trades", params=params)
+
+        try:
+            batch = _get_json(session, f"{DATA_BASE}/trades", params=params)
+        except RuntimeError as e:
+            # unwrap HTTP status if present
+            cause = getattr(e, "__cause__", None)
+            if isinstance(cause, requests.HTTPError) and cause.response is not None:
+                status = cause.response.status_code
+                if status == 400:
+                    # Data API often uses 400 to indicate offset is no longer valid for this market
+                    break
+            raise  # re-raise other errors
+
         if not isinstance(batch, list) or not batch:
             break
 
         trades.extend(batch)
-        offset += limit
+        offset += len(batch)
 
+        # last page
         if len(batch) < limit:
             break
 
     return trades
+
 
 
 # -----------------------------
